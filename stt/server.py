@@ -1,40 +1,56 @@
-"""HTTP server for STT service (local development)."""
+"""FastAPI server for STT service (local development)."""
 
 import json
 import logging
+from contextlib import asynccontextmanager
 
-from flask import Flask, Response, request
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
 from core.db import init_db
-from core.utils import json_response
 from stt.handler import handler
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-app = Flask(__name__)
+
+class InvokeRequest(BaseModel):
+    campaign_id: str
+    item_id: str
 
 
-@app.before_request
-def ensure_db() -> None:
-    if not getattr(app, "_db_initialized", False):
-        init_db()
-        app._db_initialized = True  # type: ignore[attr-defined]
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Initialize database on startup."""
+    init_db()
+    yield
 
 
-@app.route("/invoke", methods=["POST"])
-def invoke() -> Response:
+app = FastAPI(title="STT Service", lifespan=lifespan)
+
+
+@app.post("/invoke")
+def invoke(data: InvokeRequest) -> JSONResponse:
     """Invoke STT handler via HTTP."""
-    data = request.get_json()
-    if not data:
-        return json_response({"error": "Request body required"}, 400)
+    result = handler(data.model_dump(), None)
+    return JSONResponse(
+        content=json.loads(result["body"]),
+        status_code=result["statusCode"],
+    )
 
-    result = handler(data, None)
-    return json_response(json.loads(result["body"]), result["statusCode"])
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    """Health check endpoint."""
+    return {"status": "ok"}
 
 
 def run() -> None:
-    app.run(host="0.0.0.0", port=5001, debug=True)
+    """Run the development server."""
+    import uvicorn
+
+    uvicorn.run(app, host="0.0.0.0", port=5001)
 
 
 if __name__ == "__main__":

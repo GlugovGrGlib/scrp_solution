@@ -4,13 +4,6 @@ import json
 from datetime import datetime
 from typing import Any
 
-from flask import Response
-
-
-def json_response(data: dict[str, Any], status: int = 200) -> Response:
-    """Create a Flask JSON response."""
-    return Response(json.dumps(data), status=status, mimetype="application/json")
-
 
 def lambda_response(data: dict[str, Any], status: int = 200) -> dict[str, Any]:
     """Create an AWS Lambda response."""
