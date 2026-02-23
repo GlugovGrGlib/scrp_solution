@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import time
 from typing import TYPE_CHECKING, Any
 
 import redis
@@ -14,18 +13,28 @@ from core.config import settings
 if TYPE_CHECKING:
     from redis import Redis
 
+# Lua script for atomic rate limiting (incr + expire in one operation)
+RATE_LIMIT_SCRIPT = """
+local current = redis.call('INCR', KEYS[1])
+if current == 1 then
+    redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+return current
+"""
+
 
 class RedisCache:
     """Redis client for caching and rate limiting."""
 
-    _instance: RedisCache | None = None
-    _client: Redis[str] | None = None
+    def __init__(self, client: Redis[str] | None = None) -> None:
+        """
+        Initialize cache with optional client injection for testing.
 
-    def __new__(cls) -> RedisCache:
-        """Singleton pattern for connection reuse."""
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-        return cls._instance
+        Args:
+            client: Optional Redis client. If None, creates from settings.
+        """
+        self._client = client
+        self._rate_limit_sha: str | None = None
 
     @property
     def client(self) -> Redis[str]:
@@ -44,21 +53,17 @@ class RedisCache:
         ttl = ttl or settings.cache_ttl_seconds
         self.client.setex(key, ttl, json.dumps(value))
 
-    def rate_limit(self, key: str, limit: int) -> bool:
+    def rate_limit(self, key: str, limit: int, window_seconds: int | None = None) -> bool:
         """
-        Check rate limit. Returns True if within limit.
+        Check rate limit atomically. Returns True if within limit.
 
-        Uses sliding window counter pattern.
+        Uses Lua script to ensure incr and expire are atomic.
         """
-        current = self.client.incr(key)
-        if current == 1:
-            self.client.expire(key, settings.rate_limit_window_seconds)
-        return current <= limit
-
-    def wait_for_rate_limit(self, key: str, limit: int) -> None:
-        """Block until rate limit allows a request."""
-        while not self.rate_limit(key, limit):
-            time.sleep(0.1)
+        window = window_seconds or settings.rate_limit_window_seconds
+        if self._rate_limit_sha is None:
+            self._rate_limit_sha = self.client.script_load(RATE_LIMIT_SCRIPT)
+        current = self.client.evalsha(self._rate_limit_sha, 1, key, window)
+        return int(current) <= limit
 
     def close(self) -> None:
         """Close Redis connection."""
@@ -73,11 +78,35 @@ def cache_key(prefix: str, identifier: str) -> str:
     return f"{prefix}:{id_hash}"
 
 
+# Module-level cache instance with proper lifecycle
+_cache: RedisCache | None = None
+
+
+def get_cache() -> RedisCache | None:
+    """
+    Get the module-level cache instance.
+
+    Returns None if Redis is unavailable.
+    """
+    global _cache
+    if _cache is None:
+        try:
+            _cache = RedisCache()
+            _cache.client.ping()
+        except redis.ConnectionError:
+            _cache = None
+    return _cache
+
+
+def close_cache() -> None:
+    """Close the module-level cache connection."""
+    global _cache
+    if _cache:
+        _cache.close()
+        _cache = None
+
+
+# Backward compatibility alias
 def create_cache() -> RedisCache | None:
-    """Create cache instance, returning None if Redis unavailable."""
-    try:
-        cache = RedisCache()
-        cache.client.ping()
-        return cache
-    except redis.ConnectionError:
-        return None
+    """Create cache instance. Alias for get_cache()."""
+    return get_cache()

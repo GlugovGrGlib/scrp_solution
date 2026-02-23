@@ -1,83 +1,141 @@
-"""Flask API for local development and testing."""
+"""FastAPI application for local development and testing."""
 
 import logging
+from contextlib import asynccontextmanager
+from typing import Any
 
-from flask import Flask, Response, request
+from fastapi import BackgroundTasks, FastAPI, HTTPException
+from pydantic import BaseModel
 
 from core.cache import create_cache
-from core.db import (
+from core.crud import (
     create_campaign,
     create_item,
     get_campaign,
     get_campaign_items,
-    init_db,
 )
+from core.db import init_db
+from core.deps import SessionDep
 from core.invoker import invoke_stt
-from core.utils import json_response, to_dict
+from core.utils import to_dict
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-app = Flask(__name__)
+
+class ItemCreate(BaseModel):
+    source_url: str = ""
+    audio_url: str | None = None
+    type: str = "video"
 
 
-@app.before_request
-def ensure_db() -> None:
-    if not getattr(app, "_db_initialized", False):
-        init_db()
-        app._db_initialized = True  # type: ignore[attr-defined]
+class CampaignCreate(BaseModel):
+    name: str
+    items: list[ItemCreate] = []
 
 
-@app.route("/campaigns", methods=["POST"])
-def create_campaign_endpoint() -> Response:
+class ItemResponse(BaseModel):
+    id: str
+    campaign_id: str
+    source_url: str
+    type: str
+    status: str
+    audio_url: str | None = None
+    created_at: str
+    result: dict[str, Any] | None = None
+
+    model_config = {"extra": "allow"}
+
+
+class CampaignResponse(BaseModel):
+    id: str
+    name: str
+    status: str
+    created_at: str
+    items: list[ItemResponse] = []
+
+    model_config = {"extra": "allow"}
+
+
+class CampaignCreateResponse(BaseModel):
+    campaign_id: str
+    name: str
+    status: str
+    items: list[dict[str, Any]]
+
+
+class HealthResponse(BaseModel):
+    status: str
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Initialize database on startup."""
+    init_db()
+    yield
+
+
+app = FastAPI(title="Media Scraper API", lifespan=lifespan)
+
+
+@app.post("/campaigns", response_model=CampaignCreateResponse)
+def create_campaign_endpoint(
+    data: CampaignCreate,
+    session: SessionDep,
+    background_tasks: BackgroundTasks,
+) -> CampaignCreateResponse:
     """
-    Entry endpoint to create a new campaign for processing.
-    As scrapping pipeline step is not implemented, the request should include
-    audio_url to start the stt processing.
-    """
-    data = request.get_json()
-    if not data or "name" not in data:
-        return json_response({"error": "name is required"}, 400)
+    Create a new campaign for processing.
 
-    campaign = create_campaign(data["name"])
+    When items include an audio_url, STT processing is automatically triggered
+    in the background (non-blocking).
+    """
+    campaign = create_campaign(session, data.name)
 
     items = []
-    items_with_audio = []
-    for item_data in data.get("items", []):
-        source_url = item_data.get("source_url", "")
-        audio_url = item_data.get("audio_url")
-        item_type = item_data.get("type", "video")
-        item = create_item(campaign.id, source_url, item_type, audio_url)
+    items_with_audio: list[tuple[str, str]] = []
+    for item_data in data.items:
+        item = create_item(
+            session,
+            campaign.id,
+            item_data.source_url,
+            item_data.type,
+            item_data.audio_url,
+        )
         items.append(to_dict(item))
-        if audio_url:
-            items_with_audio.append(item)
+        if item_data.audio_url:
+            items_with_audio.append((campaign.id, item.id))
+
+    # Commit transaction before scheduling background tasks
+    session.commit()
 
     logger.info("Created campaign %s with %d items", campaign.id, len(items))
 
-    # Invoke STT processing for items with audio URLs
-    if items_with_audio:
-        for item in items_with_audio:
-            logger.info("Invoking STT for item %s", item.id)
-            invoke_stt(campaign.id, item.id)
+    # Schedule STT processing in background (parallel, non-blocking)
+    for campaign_id, item_id in items_with_audio:
+        logger.info("Scheduling STT for item %s", item_id)
+        background_tasks.add_task(invoke_stt, campaign_id, item_id)
 
-    return json_response(
-        {
-            "campaign_id": campaign.id,
-            "name": campaign.name,
-            "status": campaign.status,
-            "items": items,
-        }
+    return CampaignCreateResponse(
+        campaign_id=campaign.id,
+        name=campaign.name,
+        status=campaign.status,
+        items=items,
     )
 
 
-@app.route("/campaigns/<campaign_id>", methods=["GET"])
-def get_campaign_endpoint(campaign_id: str) -> Response:
-    campaign = get_campaign(campaign_id)
+@app.get("/campaigns/{campaign_id}", response_model=CampaignResponse)
+def get_campaign_endpoint(
+    campaign_id: str,
+    session: SessionDep,
+) -> CampaignResponse:
+    """Get campaign with items and transcription results."""
+    campaign = get_campaign(session, campaign_id)
     if not campaign:
-        return json_response({"error": "Campaign not found"}, 404)
+        raise HTTPException(status_code=404, detail="Campaign not found")
 
     cache = create_cache()
-    items = get_campaign_items(campaign_id)
+    items = get_campaign_items(session, campaign_id)
 
     items_with_results = []
     for item in items:
@@ -86,23 +144,23 @@ def get_campaign_endpoint(campaign_id: str) -> Response:
             result = cache.get(f"stt:result:{item.id}")
             if result:
                 item_dict["result"] = result
-        items_with_results.append(item_dict)
+        items_with_results.append(ItemResponse(**item_dict))
 
-    return json_response(
-        {
-            **to_dict(campaign),
-            "items": items_with_results,
-        }
-    )
+    campaign_dict = to_dict(campaign)
+    return CampaignResponse(**campaign_dict, items=items_with_results)
 
 
-@app.route("/health", methods=["GET"])
-def health() -> Response:
-    return json_response({"status": "ok"})
+@app.get("/health", response_model=HealthResponse)
+def health() -> HealthResponse:
+    """Health check endpoint."""
+    return HealthResponse(status="ok")
 
 
 def run() -> None:
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    """Run the development server."""
+    import uvicorn
+
+    uvicorn.run(app, host="0.0.0.0", port=5000)
 
 
 if __name__ == "__main__":

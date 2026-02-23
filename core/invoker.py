@@ -1,14 +1,19 @@
 """Utility for invoking services via HTTP, direct function call, or Step Functions."""
 
+from __future__ import annotations
+
 import json
 import logging
 import uuid
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from core.config import settings
+
+if TYPE_CHECKING:
+    pass
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +34,7 @@ def get_invoke_mode() -> InvokeMode:
 
 def invoke_stt(campaign_id: str, item_id: str) -> dict[str, Any]:
     """
-    Invoke STT processing for an item.
+    Invoke STT processing for an item (sync version for background tasks).
 
     Args:
         campaign_id: The campaign ID
@@ -49,15 +54,37 @@ def invoke_stt(campaign_id: str, item_id: str) -> dict[str, Any]:
         return _invoke_direct(event)
 
 
+async def invoke_stt_async(campaign_id: str, item_id: str) -> dict[str, Any]:
+    """
+    Invoke STT processing for an item (async version).
+
+    Args:
+        campaign_id: The campaign ID
+        item_id: The item ID
+
+    Returns:
+        Response from the STT handler
+    """
+    mode = get_invoke_mode()
+    event = {"campaign_id": campaign_id, "item_id": item_id}
+
+    if mode == InvokeMode.HTTP:
+        return await _invoke_http_async(event)
+    elif mode == InvokeMode.STEP:
+        return _invoke_step_functions(event)
+    else:
+        return _invoke_direct(event)
+
+
 def _invoke_http(event: dict[str, Any]) -> dict[str, Any]:
-    """Invoke STT via HTTP request to the stt container."""
+    """Invoke STT via HTTP request (sync)."""
     stt_url = getattr(settings, "stt_service_url", "http://stt:5001")
     url = f"{stt_url}/invoke"
 
     logger.info("Invoking STT via HTTP: %s", url)
 
     try:
-        response = httpx.post(url, json=event, timeout=300.0)
+        response = httpx.post(url, json=event, timeout=30.0)
         return {
             "statusCode": response.status_code,
             "body": response.text,
@@ -70,8 +97,31 @@ def _invoke_http(event: dict[str, Any]) -> dict[str, Any]:
         }
 
 
+async def _invoke_http_async(event: dict[str, Any]) -> dict[str, Any]:
+    """Invoke STT via HTTP request (async, non-blocking)."""
+    stt_url = getattr(settings, "stt_service_url", "http://stt:5001")
+    url = f"{stt_url}/invoke"
+
+    logger.info("Invoking STT via HTTP (async): %s", url)
+
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(url, json=event, timeout=30.0)
+            return {
+                "statusCode": response.status_code,
+                "body": response.text,
+            }
+    except httpx.RequestError as e:
+        logger.error("HTTP request to STT failed: %s", e)
+        return {
+            "statusCode": 503,
+            "body": json.dumps({"error": "SERVICE_UNAVAILABLE", "message": str(e)}),
+        }
+
+
 def _invoke_direct(event: dict[str, Any]) -> dict[str, Any]:
     """Invoke STT handler directly (same process)."""
+    # Lazy import to avoid circular dependency
     from stt.handler import handler
 
     logger.info("Invoking STT directly")
