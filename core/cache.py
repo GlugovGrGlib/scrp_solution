@@ -13,7 +13,6 @@ from core.config import settings
 if TYPE_CHECKING:
     from redis import Redis
 
-# Lua script for atomic rate limiting (incr + expire in one operation)
 RATE_LIMIT_SCRIPT = """
 local current = redis.call('INCR', KEYS[1])
 if current == 1 then
@@ -27,12 +26,7 @@ class RedisCache:
     """Redis client for caching and rate limiting."""
 
     def __init__(self, client: Redis[str] | None = None) -> None:
-        """
-        Initialize cache with optional client injection for testing.
-
-        Args:
-            client: Optional Redis client. If None, creates from settings.
-        """
+        """Initialize cache with optional client injection for testing."""
         self._client = client
         self._rate_limit_sha: str | None = None
 
@@ -54,11 +48,7 @@ class RedisCache:
         self.client.setex(key, ttl, json.dumps(value))
 
     def rate_limit(self, key: str, limit: int, window_seconds: int | None = None) -> bool:
-        """
-        Check rate limit atomically. Returns True if within limit.
-
-        Uses Lua script to ensure incr and expire are atomic.
-        """
+        """Check rate limit atomically. Returns True if within limit."""
         window = window_seconds or settings.rate_limit_window_seconds
         if self._rate_limit_sha is None:
             self._rate_limit_sha = self.client.script_load(RATE_LIMIT_SCRIPT)
@@ -78,16 +68,11 @@ def cache_key(prefix: str, identifier: str) -> str:
     return f"{prefix}:{id_hash}"
 
 
-# Module-level cache instance with proper lifecycle
 _cache: RedisCache | None = None
 
 
 def get_cache() -> RedisCache | None:
-    """
-    Get the module-level cache instance.
-
-    Returns None if Redis is unavailable.
-    """
+    """Get cache instance, or None if Redis unavailable."""
     global _cache
     if _cache is None:
         try:
@@ -106,7 +91,6 @@ def close_cache() -> None:
         _cache = None
 
 
-# Backward compatibility alias
 def create_cache() -> RedisCache | None:
-    """Create cache instance. Alias for get_cache()."""
+    """Alias for get_cache()."""
     return get_cache()

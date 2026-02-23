@@ -1,8 +1,4 @@
-"""CRUD operations for database models.
-
-Note: These functions do NOT commit transactions. The caller is responsible
-for committing or rolling back the session to maintain transaction boundaries.
-"""
+"""CRUD operations for database models."""
 
 import uuid
 
@@ -12,7 +8,7 @@ from core.models import Campaign, ContentItem, Failure
 
 
 def create_campaign(session: Session, name: str) -> Campaign:
-    """Create a new campaign. Does not commit - caller must commit."""
+    """Create a new campaign."""
     campaign = Campaign(id=str(uuid.uuid4()), name=name)
     session.add(campaign)
     session.flush()
@@ -25,7 +21,7 @@ def get_campaign(session: Session, campaign_id: str) -> Campaign | None:
 
 
 def update_campaign_status(session: Session, campaign_id: str, status: str) -> None:
-    """Update campaign status. Does not commit - caller must commit."""
+    """Update campaign status."""
     campaign = session.get(Campaign, campaign_id)
     if campaign:
         campaign.status = status
@@ -39,7 +35,7 @@ def create_item(
     item_type: str = "video",
     audio_url: str | None = None,
 ) -> ContentItem:
-    """Create a new content item. Does not commit - caller must commit."""
+    """Create a new content item."""
     item = ContentItem(
         id=str(uuid.uuid4()),
         campaign_id=campaign_id,
@@ -65,7 +61,7 @@ def get_campaign_items(session: Session, campaign_id: str) -> list[ContentItem]:
 
 
 def update_item_status(session: Session, item_id: str, status: str) -> None:
-    """Update content item status. Does not commit - caller must commit."""
+    """Update content item status."""
     item = session.get(ContentItem, item_id)
     if item:
         item.status = status
@@ -80,7 +76,7 @@ def create_failure(
     error: str,
     message: str,
 ) -> Failure:
-    """Create a failure record. Does not commit - caller must commit."""
+    """Create a failure record."""
     failure = Failure(
         id=str(uuid.uuid4()),
         item_id=item_id,

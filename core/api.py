@@ -1,11 +1,9 @@
-"""FastAPI application for local development and testing."""
+"""FastAPI application."""
 
 import logging
 from contextlib import asynccontextmanager
-from typing import Any
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException
-from pydantic import BaseModel
 
 from core.cache import create_cache
 from core.crud import (
@@ -17,55 +15,17 @@ from core.crud import (
 from core.db import init_db
 from core.deps import SessionDep
 from core.invoker import invoke_stt
+from core.schemas import (
+    CampaignCreate,
+    CampaignCreateResponse,
+    CampaignResponse,
+    HealthResponse,
+    ItemResponse,
+)
 from core.utils import to_dict
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
-
-
-class ItemCreate(BaseModel):
-    source_url: str = ""
-    audio_url: str | None = None
-    type: str = "video"
-
-
-class CampaignCreate(BaseModel):
-    name: str
-    items: list[ItemCreate] = []
-
-
-class ItemResponse(BaseModel):
-    id: str
-    campaign_id: str
-    source_url: str
-    type: str
-    status: str
-    audio_url: str | None = None
-    created_at: str
-    result: dict[str, Any] | None = None
-
-    model_config = {"extra": "allow"}
-
-
-class CampaignResponse(BaseModel):
-    id: str
-    name: str
-    status: str
-    created_at: str
-    items: list[ItemResponse] = []
-
-    model_config = {"extra": "allow"}
-
-
-class CampaignCreateResponse(BaseModel):
-    campaign_id: str
-    name: str
-    status: str
-    items: list[dict[str, Any]]
-
-
-class HealthResponse(BaseModel):
-    status: str
 
 
 @asynccontextmanager
@@ -84,12 +44,7 @@ def create_campaign_endpoint(
     session: SessionDep,
     background_tasks: BackgroundTasks,
 ) -> CampaignCreateResponse:
-    """
-    Create a new campaign for processing.
-
-    When items include an audio_url, STT processing is automatically triggered
-    in the background (non-blocking).
-    """
+    """Create a new campaign and trigger STT processing for items with audio."""
     campaign = create_campaign(session, data.name)
 
     items = []
@@ -106,12 +61,10 @@ def create_campaign_endpoint(
         if item_data.audio_url:
             items_with_audio.append((campaign.id, item.id))
 
-    # Commit transaction before scheduling background tasks
     session.commit()
 
     logger.info("Created campaign %s with %d items", campaign.id, len(items))
 
-    # Schedule STT processing in background (parallel, non-blocking)
     for campaign_id, item_id in items_with_audio:
         logger.info("Scheduling STT for item %s", item_id)
         background_tasks.add_task(invoke_stt, campaign_id, item_id)
